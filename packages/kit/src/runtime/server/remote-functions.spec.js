@@ -228,6 +228,161 @@ test.each([
 	}
 );
 
+test.each([
+	{ type: 'query', method: 'GET', id: 'hash/fn', url: '?payload=!!!' },
+	{ type: 'query_live', method: 'GET', id: 'hash/fn', url: '?payload=!!!' },
+	{ type: 'prerender', method: 'GET', id: 'hash/fn/!!!', url: '' },
+	{
+		type: 'command',
+		method: 'POST',
+		id: 'hash/fn',
+		url: '',
+		body: JSON.stringify({ payload: '!!!' })
+	},
+	{ type: 'command', method: 'POST', id: 'hash/fn', url: '', body: 'not json' },
+	{ type: 'query_batch', method: 'POST', id: 'hash/fn', url: '', body: 'not json' },
+	{
+		type: 'query_batch',
+		method: 'POST',
+		id: 'hash/fn',
+		url: '',
+		body: JSON.stringify({ payloads: '!!!' })
+	}
+])(
+	'remote $type rejects a malformed argument as 400 Bad Request',
+	async ({ type, method, id, url, body }) => {
+		const handleError = vi.fn();
+		set_hooks(/** @type {any} */ ({ handleError }));
+		const fn = Object.assign(() => {}, { __: { type, name: 'fn' } });
+		set_manifest(
+			/** @type {any} */ ({ remotes: { hash: () => Promise.resolve({ default: { fn } }) } })
+		);
+		const response = await handle_remote_call(
+			/** @type {any} */ ({
+				request: new Request(`http://localhost/_app/remote/${id}${url}`, { method, body }),
+				tracing: { current: { setAttributes: vi.fn() } }
+			}),
+			/** @type {any} */ ({ remote: {} }),
+			id
+		);
+		expect(await response.json()).toEqual({
+			type: 'error',
+			error: { status: 400, message: 'Bad Request' }
+		});
+		expect(handleError).toHaveBeenCalledWith(expect.objectContaining({ kind: 'framework' }));
+	}
+);
+
+test('query.batch returns a per-call 400 for a malformed payload and preserves other results', async () => {
+	const { stringify_remote_arg } = await import('../shared.js');
+	const handleError = vi.fn();
+	set_hooks(/** @type {any} */ ({ handleError }));
+	const run = vi.fn((/** @type {any[]} */ args) =>
+		Promise.resolve(args.map((data) => ({ type: 'result', data })))
+	);
+	const fn = Object.assign(() => {}, { __: { type: 'query_batch', name: 'fn', run } });
+	set_manifest(
+		/** @type {any} */ ({ remotes: { hash: () => Promise.resolve({ default: { fn } }) } })
+	);
+
+	const response = await handle_remote_call(
+		/** @type {any} */ ({
+			request: new Request('http://localhost/_app/remote/hash/fn', {
+				method: 'POST',
+				body: JSON.stringify({ payloads: [stringify_remote_arg('ok'), '!!!'] })
+			}),
+			tracing: { current: { setAttributes: vi.fn() } }
+		}),
+		/** @type {any} */ ({ remote: {} }),
+		'hash/fn'
+	);
+
+	const result = await response.json();
+	expect(parse(result.data)._).toEqual([
+		{ type: 'result', data: 'ok' },
+		{ type: 'error', error: { status: 400, message: 'Bad Request' } }
+	]);
+	expect(run).toHaveBeenCalledOnce();
+	expect(run.mock.calls[0][0]).toEqual(['ok']);
+	expect(handleError).toHaveBeenCalledWith(expect.objectContaining({ kind: 'framework' }));
+});
+
+test('transport decoder failures propagate as-is instead of becoming a 400', async () => {
+	const { stringify_remote_arg } = await import('../shared.js');
+	const bug = new Error('decoder bug');
+
+	class Widget {}
+
+	init_transport({
+		Broken: {
+			encode: (/** @type {unknown} */ value) => (value instanceof Widget ? {} : undefined),
+			decode: () => {
+				throw bug;
+			}
+		}
+	});
+
+	try {
+		const handleError = vi.fn();
+		set_hooks(/** @type {any} */ ({ handleError }));
+		const fn = Object.assign(() => {}, { __: { type: 'query', name: 'fn' } });
+		set_manifest(
+			/** @type {any} */ ({ remotes: { hash: () => Promise.resolve({ default: { fn } }) } })
+		);
+
+		const response = await handle_remote_call(
+			/** @type {any} */ ({
+				request: new Request(
+					`http://localhost/_app/remote/hash/fn?payload=${stringify_remote_arg(new Widget())}`
+				),
+				tracing: { current: { setAttributes: vi.fn() } }
+			}),
+			/** @type {any} */ ({ remote: {} }),
+			'hash/fn'
+		);
+
+		expect(await response.json()).toEqual({
+			type: 'error',
+			error: { status: 500, message: 'Internal Error' }
+		});
+		expect(handleError).toHaveBeenCalledWith(
+			expect.objectContaining({ kind: 'unknown', error: bug })
+		);
+	} finally {
+		init_transport({});
+	}
+});
+
+test('errors from reading the request body keep their status', async () => {
+	const { SvelteKitError } = await import('@sveltejs/kit/internal');
+	const handleError = vi.fn();
+	set_hooks(/** @type {any} */ ({ handleError }));
+	const fn = Object.assign(() => {}, { __: { type: 'command', name: 'fn' } });
+	set_manifest(
+		/** @type {any} */ ({ remotes: { hash: () => Promise.resolve({ default: { fn } }) } })
+	);
+
+	const response = await handle_remote_call(
+		/** @type {any} */ ({
+			request: {
+				method: 'POST',
+				json: () => {
+					throw new SvelteKitError(413, 'Payload Too Large', 'Content-length exceeds limit');
+				}
+			},
+			tracing: { current: { setAttributes: vi.fn() } }
+		}),
+		/** @type {any} */ ({ remote: {} }),
+		'hash/fn'
+	);
+
+	expect(await response.json()).toEqual({
+		type: 'error',
+		error: { status: 413, message: 'Payload Too Large' }
+	});
+	expect(handleError).toHaveBeenCalledWith(expect.objectContaining({ kind: 'framework' }));
+});
+
 test('validation error passes remote info to handleError', async () => {
 	const { ValidationError } = await import('@sveltejs/kit/internal');
 	const handleError = vi.fn();

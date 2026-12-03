@@ -249,11 +249,49 @@ async function handle_remote_call_internal(event, state, id) {
 				check_method(event, 'query.batch', 'POST');
 
 				/** @type {{ payloads: string[] }} */
-				const { payloads } = await event.request.json();
+				const { payloads } = await parse_json_body(event.request);
 
-				const args = await Promise.all(payloads.map((payload) => parse_remote_arg(payload)));
+				if (!Array.isArray(payloads)) {
+					throw new SvelteKitError(400, 'Bad Request', 'Invalid payloads');
+				}
 
-				data._ = await with_request_store({ event, state }, () => internals.run(args));
+				// Parse each payload individually, so that a single malformed payload
+				// doesn't discard the results of the other calls in the batch
+				/** @type {Array<{ type: 'result', data: any } | { type: 'error', error: App.Error }>} */
+				const results = new Array(payloads.length);
+
+				/** @type {any[]} */
+				const args = [];
+
+				/** @type {number[]} */
+				const indexes = [];
+
+				for (let i = 0; i < payloads.length; i++) {
+					try {
+						args.push(parse_remote_arg(payloads[i]));
+						indexes.push(i);
+					} catch (error) {
+						// decoder bugs etc. still fail the request as a whole
+						if (!(error instanceof SvelteKitError)) throw error;
+
+						results[i] = {
+							type: 'error',
+							error: await handle_error_and_jsonify(event, state, error)
+						};
+					}
+				}
+
+				if (args.length > 0) {
+					const batch_results = await with_request_store({ event, state }, () =>
+						internals.run(args)
+					);
+
+					for (let i = 0; i < batch_results.length; i++) {
+						results[indexes[i]] = batch_results[i];
+					}
+				}
+
+				data._ = results;
 
 				break;
 			}
@@ -308,7 +346,7 @@ async function handle_remote_call_internal(event, state, id) {
 				check_method(event, 'command', 'POST');
 
 				/** @type {{ payload: string, refreshes?: string[] }} */
-				const { payload, refreshes } = await event.request.json();
+				const { payload, refreshes } = await parse_json_body(event.request);
 				state.remote.requested = create_requested_map(refreshes);
 				const arg = parse_remote_arg(payload);
 
@@ -383,6 +421,21 @@ async function handle_remote_call_internal(event, state, id) {
 				}
 			}
 		);
+	}
+}
+
+/**
+ * Parses the JSON body of a remote function request, mapping a malformed
+ * body to a 400 while keeping errors from reading the body itself
+ * (e.g. a 413 Payload Too Large from adapter-node's body size limit)
+ * @param {Request} request
+ */
+async function parse_json_body(request) {
+	try {
+		return await request.json();
+	} catch (error) {
+		if (error instanceof SvelteKitError) throw error;
+		throw new SvelteKitError(400, 'Bad Request', 'Could not parse remote function request body');
 	}
 }
 

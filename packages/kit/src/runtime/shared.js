@@ -1,4 +1,5 @@
 import * as devalue from 'devalue';
+import { SvelteKitError } from '@sveltejs/kit/internal';
 import { base64_decode, base64_encode, text_decoder, text_encoder } from './utils.js';
 import { decoders, encoders } from '#app/internal/transport';
 import * as e from '../messages/shared-errors.js';
@@ -181,6 +182,18 @@ function create_remote_arg_reducers(sort) {
 	return all_reducers;
 }
 
+/**
+ * Marks an error thrown by a custom transport decoder, so that `parse_remote_arg`
+ * can tell a decoder bug apart from malformed payload data
+ */
+class TransportDecodeError extends Error {
+	/** @param {unknown} cause */
+	constructor(cause) {
+		super('Transport decoder failed');
+		this.cause = cause;
+	}
+}
+
 function create_remote_arg_revivers() {
 	const remote_fns_revivers = {
 		/** @type {(value: unknown) => unknown} */
@@ -245,7 +258,24 @@ function create_remote_arg_revivers() {
 		}
 	};
 
-	const all_revivers = { ...decoders, ...remote_fns_revivers };
+	/** @type {Record<string, (value: unknown) => unknown>} */
+	const all_revivers = {};
+
+	// Wrap custom transport decoders so that a decoder bug surfaces as-is
+	// rather than being misreported as a malformed request
+	for (const key of Object.keys(decoders)) {
+		const decode = decoders[key];
+
+		all_revivers[key] = (value) => {
+			try {
+				return decode(value);
+			} catch (error) {
+				throw new TransportDecodeError(error);
+			}
+		};
+	}
+
+	Object.assign(all_revivers, remote_fns_revivers);
 
 	/** @type {(data: string) => unknown} */
 	const parse = (data) => devalue.parse(data, all_revivers);
@@ -330,13 +360,25 @@ function url_friendly_base64_encode(string) {
 export function parse_remote_arg(string) {
 	if (!string) return undefined;
 
-	const json_string = text_decoder.decode(
-		// TODO replace with `Uint8Array.fromBase64(string, { alphabet: 'base64url' })` when we require Node >= 25
-		// no need to add back `=` characters, atob can handle it
-		base64_decode(string.replaceAll('-', '+').replaceAll('_', '/'))
-	);
+	try {
+		const json_string = text_decoder.decode(
+			// TODO replace with `Uint8Array.fromBase64(string, { alphabet: 'base64url' })` when we require Node >= 25
+			// no need to add back `=` characters, atob can handle it
+			base64_decode(string.replaceAll('-', '+').replaceAll('_', '/'))
+		);
 
-	return devalue.parse(json_string, create_remote_arg_revivers());
+		return devalue.parse(json_string, create_remote_arg_revivers());
+	} catch (error) {
+		// a failing transport decoder is a server-side bug — propagate it
+		// as-is rather than misreporting it as a malformed request
+		if (error instanceof TransportDecodeError) throw error.cause;
+
+		throw new SvelteKitError(
+			400,
+			'Bad Request',
+			`Could not deserialize remote function argument: ${/** @type {Error} */ (error).message}`
+		);
+	}
 }
 
 /**
