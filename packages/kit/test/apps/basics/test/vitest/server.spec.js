@@ -238,6 +238,36 @@ describe.skipIf(dev)('CSRF', () => {
 		expect(res.status).toBe(200);
 		expect(await res.text()).toBe('ok');
 	});
+
+	test('Blocks cross-site Fetch Metadata requests regardless of content type', async () => {
+		for (const mode of ['navigate', 'no-cors']) {
+			const res = await get('/csrf', {
+				method: 'POST',
+				headers: {
+					'content-type': 'application/json',
+					origin: 'https://malicious.example.com',
+					'sec-fetch-site': 'cross-site',
+					'sec-fetch-mode': mode
+				}
+			});
+			const message = `sec-fetch-mode: ${mode}`;
+			expect(res.status, message).toBe(403);
+			expect(await res.text(), message).toBe('Cross-site POST form submissions are forbidden');
+		}
+	});
+
+	test('Allows same-origin Fetch Metadata requests without an origin header', async () => {
+		const res = await get('/csrf', {
+			method: 'POST',
+			headers: {
+				'content-type': 'application/x-www-form-urlencoded',
+				'sec-fetch-site': 'same-origin',
+				'sec-fetch-mode': 'navigate'
+			}
+		});
+		expect(res.status).toBe(200);
+		expect(await res.text()).toBe('ok');
+	});
 });
 
 describe('Endpoints', () => {

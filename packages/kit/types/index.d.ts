@@ -1705,6 +1705,11 @@ declare module '@sveltejs/kit/vite' {
 		};
 		/**
 		 * Protection against [cross-site request forgery (CSRF)](https://owasp.org/www-community/attacks/csrf) attacks.
+		 *
+		 * SvelteKit rejects cross-site `POST`, `PUT`, `PATCH` and `DELETE` form submissions, using the
+		 * [Fetch Metadata](https://developer.mozilla.org/en-US/docs/Glossary/Fetch_metadata_request_header)
+		 * headers sent by modern browsers when available, and falling back to checking the `Origin`
+		 * header of requests with a form-like `Content-Type` otherwise.
 		 */
 		csrf?: {
 			/**
@@ -1720,6 +1725,8 @@ declare module '@sveltejs/kit/vite' {
 			 *
 			 * Each origin should be a complete origin including protocol (e.g., `https://payment-gateway.com`).
 			 * This is useful for allowing trusted third-party services like payment gateways or authentication providers to submit forms to your app.
+			 * It also applies to other browser-generated cross-site requests reported by Fetch Metadata headers,
+			 * such as CSP `report-uri` reports — add the origins you collect reports from here.
 			 *
 			 * If the array contains `'*'`, all origins will be trusted. This is generally not recommended!
 			 *

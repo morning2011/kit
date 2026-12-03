@@ -223,6 +223,179 @@ describe('is_csrf_forbidden', () => {
 	);
 });
 
+describe('is_csrf_forbidden (Fetch Metadata)', () => {
+	/** @param {RequestInit & { method?: string; headers?: Record<string, string> }} init */
+	const request = (init = {}) =>
+		new Request('http://self.test/csrf', { method: 'POST', ...init });
+
+	test.each(['navigate', 'no-cors'])(
+		'forbids a cross-site %s request even with a non-form content type',
+		(mode) => {
+			// Fetch Metadata covers browser-generated requests the content-type
+			// check misses, e.g. CSP reports or navigations with JSON bodies
+			assert.equal(
+				is_csrf_forbidden({
+					request: request({
+						headers: {
+							'content-type': 'application/json',
+							origin: 'https://malicious.test',
+							'sec-fetch-site': 'cross-site',
+							'sec-fetch-mode': mode
+						}
+					}),
+					request_origin: 'https://malicious.test',
+					self_origin: 'http://self.test',
+					trusted_origins: []
+				}),
+				true
+			);
+		}
+	);
+
+	test('allows a cross-site cors-mode request with a non-form content type', () => {
+		// a cross-site `fetch` in `cors` mode with a JSON body is preflighted,
+		// so legitimate cross-origin APIs are unaffected
+		assert.equal(
+			is_csrf_forbidden({
+				request: request({
+					headers: {
+						'content-type': 'application/json',
+						origin: 'https://api-client.test',
+						'sec-fetch-site': 'cross-site',
+						'sec-fetch-mode': 'cors'
+					}
+				}),
+				request_origin: 'https://api-client.test',
+				self_origin: 'http://self.test',
+				trusted_origins: []
+			}),
+			false
+		);
+	});
+
+	test('forbids a cross-site cors-mode request with a form content type', () => {
+		// a cross-site `fetch` in `cors` mode with a simple content type like
+		// `text/plain` is sent without a preflight — the content-type check
+		// catches it even though the mode check does not
+		assert.equal(
+			is_csrf_forbidden({
+				request: request({
+					headers: {
+						'content-type': 'text/plain',
+						origin: 'https://malicious.test',
+						'sec-fetch-site': 'cross-site',
+						'sec-fetch-mode': 'cors'
+					}
+				}),
+				request_origin: 'https://malicious.test',
+				self_origin: 'http://self.test',
+				trusted_origins: []
+			}),
+			true
+		);
+	});
+
+	test('allows a same-origin request without an origin header', () => {
+		// some browsers omit the `Origin` header on same-origin POSTs — the
+		// browser-set `Sec-Fetch-Site` header vouches for them
+		assert.equal(
+			is_csrf_forbidden({
+				request: request({
+					headers: {
+						'content-type': 'application/x-www-form-urlencoded',
+						'sec-fetch-site': 'same-origin',
+						'sec-fetch-mode': 'navigate'
+					}
+				}),
+				request_origin: null,
+				self_origin: 'http://self.test',
+				trusted_origins: []
+			}),
+			false
+		);
+	});
+
+	test('treats same-site like cross-site', () => {
+		// matches the exact-origin comparison: sibling subdomains are not
+		// trusted unless listed in `trusted_origins`
+		assert.equal(
+			is_csrf_forbidden({
+				request: request({
+					headers: {
+						'content-type': 'application/json',
+						origin: 'https://sibling.self.test',
+						'sec-fetch-site': 'same-site',
+						'sec-fetch-mode': 'navigate'
+					}
+				}),
+				request_origin: 'https://sibling.self.test',
+				self_origin: 'http://self.test',
+				trusted_origins: []
+			}),
+			true
+		);
+	});
+
+	test('allows a trusted origin even when Fetch Metadata reports cross-site', () => {
+		assert.equal(
+			is_csrf_forbidden({
+				request: request({
+					headers: {
+						'content-type': 'application/x-www-form-urlencoded',
+						origin: 'https://accounts.google.com',
+						'sec-fetch-site': 'cross-site',
+						'sec-fetch-mode': 'navigate'
+					}
+				}),
+				request_origin: 'https://accounts.google.com',
+				self_origin: 'http://self.test',
+				trusted_origins: ['https://accounts.google.com']
+			}),
+			false
+		);
+	});
+
+	test('forbids a cross-site navigation with an opaque origin', () => {
+		// `Origin: null` can never satisfy the origin comparison, and the
+		// browser-set Fetch Metadata header independently reports cross-site
+		assert.equal(
+			is_csrf_forbidden({
+				request: request({
+					headers: {
+						'content-type': 'application/json',
+						origin: 'null',
+						'sec-fetch-site': 'cross-site',
+						'sec-fetch-mode': 'navigate'
+					}
+				}),
+				request_origin: 'null',
+				self_origin: 'http://self.test',
+				trusted_origins: []
+			}),
+			true
+		);
+	});
+
+	test('allows a GET request even with cross-site Fetch Metadata', () => {
+		assert.equal(
+			is_csrf_forbidden({
+				request: request({
+					method: 'GET',
+					headers: {
+						origin: 'https://malicious.test',
+						'sec-fetch-site': 'cross-site',
+						'sec-fetch-mode': 'navigate'
+					}
+				}),
+				request_origin: 'https://malicious.test',
+				self_origin: 'http://self.test',
+				trusted_origins: []
+			}),
+			false
+		);
+	});
+});
+
 describe('is_remote_forbidden', () => {
 	/** @param {RequestInit & { method?: string; headers?: Record<string, string> }} init */
 	const remote_call = (init = {}) =>
@@ -348,4 +521,83 @@ describe('is_remote_forbidden', () => {
 			);
 		}
 	);
+});
+
+describe('is_remote_forbidden (Fetch Metadata)', () => {
+	/** @param {RequestInit & { method?: string; headers?: Record<string, string> }} init */
+	const remote_call = (init = {}) =>
+		new Request('http://self.test/_app/remote/foo/bar', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			...init
+		});
+
+	test('forbids a remote call Fetch Metadata reports as cross-site, even if the origin matches', () => {
+		// `Sec-Fetch-Site` is set by the browser and cannot be influenced by
+		// page scripts, so it takes precedence over the `Origin` header
+		assert.equal(
+			is_remote_forbidden({
+				request: remote_call({
+					headers: {
+						'content-type': 'application/json',
+						origin: 'http://self.test',
+						'sec-fetch-site': 'cross-site',
+						'sec-fetch-mode': 'cors'
+					}
+				}),
+				request_origin: 'http://self.test',
+				self_origin: 'http://self.test'
+			}),
+			true
+		);
+	});
+
+	test('allows a remote call Fetch Metadata reports as same-origin, even without an origin header', () => {
+		// some browsers omit the `Origin` header on same-origin POSTs
+		assert.equal(
+			is_remote_forbidden({
+				request: remote_call({
+					headers: {
+						'content-type': 'application/json',
+						'sec-fetch-site': 'same-origin',
+						'sec-fetch-mode': 'cors'
+					}
+				}),
+				request_origin: null,
+				self_origin: 'http://self.test'
+			}),
+			false
+		);
+	});
+
+	test('forbids a remote call Fetch Metadata reports as same-site', () => {
+		assert.equal(
+			is_remote_forbidden({
+				request: remote_call({
+					headers: {
+						'content-type': 'application/json',
+						origin: 'https://sibling.self.test',
+						'sec-fetch-site': 'same-site',
+						'sec-fetch-mode': 'cors'
+					}
+				}),
+				request_origin: 'https://sibling.self.test',
+				self_origin: 'http://self.test'
+			}),
+			true
+		);
+	});
+
+	test('still forbids a non-browser remote call without any origin information', () => {
+		// non-browser clients send neither `Origin` nor Fetch Metadata headers,
+		// so the origin fallback applies and the request is rejected as before
+		assert.equal(
+			is_remote_forbidden({
+				request: remote_call(),
+				request_origin: null,
+				self_origin: 'http://self.test'
+			}),
+			true
+		);
+	});
 });
