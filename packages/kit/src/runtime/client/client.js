@@ -66,6 +66,7 @@ import Root from '../components/root.svelte';
 import { Props, RenderNode } from '../props.svelte.js';
 import { init_transport, parse, stringify } from '#app/internal/transport';
 import { build_error_chain, nearest_error_pages } from '../error-chain.js';
+import { apply_remote_data } from './remote-functions/shared.svelte.js';
 import * as e from '../../messages/client-errors.js';
 import * as w from '../../messages/client-warnings.js';
 import * as shared_errors from '../../messages/shared-errors.js';
@@ -464,13 +465,15 @@ async function _start(_app, _target, data) {
 	}
 
 	if (payload.data) {
-		const { q = {}, p = {}, l = {}, f = {} } = payload.data;
+		// Reconcile the serialized query/live-query/form nodes (which include the
+		// output of non-enhanced form submissions) through the same path as remote
+		// responses. The payload is already decoded (via `devalue.uneval` on the
+		// server), so no second decode happens here. Nodes are kept durably —
+		// including error nodes — so resources created during hydration restore
+		// their exact SSR state.
+		apply_remote_data(payload.data, null, true);
 
-		// store the whole nodes — error records seed the corresponding
-		// resources in a failed state when they are created during hydration
-		for (const k in q) query_responses[k] = q[k];
-		for (const k in l) query_responses[k] = l[k];
-		for (const k in f) query_responses[k] = f[k];
+		const { p = {} } = payload.data;
 		for (const k in p) prerender_responses[k] = p[k];
 	}
 

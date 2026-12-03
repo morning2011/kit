@@ -21,10 +21,15 @@ vi.mock('#app/state/client', () => ({
 	notify_version: () => {}
 }));
 
-const { fail_unhandled_refreshes, remote_request, categorize_updates, QUERY_OVERRIDE_KEY } =
-	await import('./shared.svelte.js');
+const {
+	fail_unhandled_refreshes,
+	remote_request,
+	categorize_updates,
+	apply_remote_data,
+	QUERY_OVERRIDE_KEY
+} = await import('./shared.svelte.js');
 const { HttpError, HandledHttpError } = await import('@sveltejs/kit/internal');
-const { query_map, live_query_map } = await import('../client.js');
+const { query_map, live_query_map, query_responses } = await import('../client.js');
 const devalue = await import('devalue');
 const { command } = await import('./command.svelte.js');
 
@@ -240,5 +245,146 @@ describe('remote_request transport error handling', () => {
 		fail_unhandled_refreshes(refreshes);
 
 		expect(fail).not.toHaveBeenCalled();
+	});
+});
+
+describe('apply_remote_data shared reconciliation', () => {
+	beforeEach(() => {
+		query_map.clear();
+		live_query_map.clear();
+		for (const key of Object.keys(query_responses)) delete query_responses[key];
+	});
+
+	test('seeds form output nodes (the non-enhanced path) into query_responses untouched', () => {
+		const output = { v: { input: { name: 'a' }, issues: [], result: 'ok' } };
+
+		apply_remote_data({ f: { 'hash/form': output } });
+
+		expect(query_responses['hash/form']).toBe(output);
+	});
+
+	test('seeds runtime value nodes into query_responses when no resource exists', () => {
+		const query_node = { v: 1 };
+		const live_node = { v: 2 };
+
+		apply_remote_data({
+			q: { 'hash/query/[-1]': query_node },
+			l: { 'hash/live/[-1]': live_node }
+		});
+
+		expect(query_responses['hash/query/[-1]']).toBe(query_node);
+		expect(query_responses['hash/live/[-1]']).toBe(live_node);
+	});
+
+	test('drops runtime error nodes when no live resource exists', () => {
+		const error_body = { status: 500, message: 'boom' };
+
+		apply_remote_data({
+			q: { 'hash/query/[-1]': { e: error_body } },
+			l: { 'hash/live/[-1]': { e: error_body } }
+		});
+
+		expect(Object.hasOwn(query_responses, 'hash/query/[-1]')).toBe(false);
+		expect(Object.hasOwn(query_responses, 'hash/live/[-1]')).toBe(false);
+	});
+
+	test('durable hydration keeps error nodes so resources hydrate into a failed state', () => {
+		const query_error = { e: { status: 500, message: 'query' } };
+		const live_error = { e: { status: 502, message: 'live' } };
+		const value_node = { v: 'ok' };
+
+		apply_remote_data(
+			{
+				q: { 'hash/query/[-1]': query_error },
+				l: { 'hash/live/[-1]': live_error },
+				f: { 'hash/form': value_node }
+			},
+			null,
+			true
+		);
+
+		expect(query_responses['hash/query/[-1]']).toBe(query_error);
+		expect(query_responses['hash/live/[-1]']).toBe(live_error);
+		expect(query_responses['hash/form']).toBe(value_node);
+	});
+
+	test('durable mode does not reconnect live queries before resources exist', () => {
+		// maps are empty here, simulating the pre-mount hydration window
+		expect(() =>
+			apply_remote_data({ l: { 'hash/live/[-1]': { v: 1 } } }, null, true)
+		).not.toThrow();
+		expect(query_responses['hash/live/[-1]']).toEqual({ v: 1 });
+	});
+
+	test('pushes values/errors into existing resources and reconnects successful live queries', () => {
+		const set = vi.fn();
+		const fail = vi.fn();
+		const reconnect = vi.fn();
+		query_map.set(
+			'hash/query',
+			/** @type {any} */ (new Map([['[-1]', { resource: { set, fail } }]]))
+		);
+		live_query_map.set(
+			'hash/live',
+			/** @type {any} */ (new Map([['[-1]', { resource: { set, fail, reconnect } }]]))
+		);
+
+		apply_remote_data({
+			q: { 'hash/query/[-1]': { v: 42 } },
+			l: { 'hash/live/[-1]': { v: 99 } }
+		});
+
+		expect(set).toHaveBeenCalledWith(42);
+		expect(set).toHaveBeenCalledWith(99);
+		expect(reconnect).toHaveBeenCalledOnce();
+		expect(fail).not.toHaveBeenCalled();
+	});
+
+	test('fails existing resources on error nodes without reconnecting live queries', () => {
+		const set = vi.fn();
+		const fail = vi.fn();
+		const reconnect = vi.fn();
+		live_query_map.set(
+			'hash/live',
+			/** @type {any} */ (new Map([['[-1]', { resource: { set, fail, reconnect } }]]))
+		);
+		const error_body = { status: 500, message: 'boom' };
+
+		apply_remote_data({ l: { 'hash/live/[-1]': { e: error_body } } });
+
+		expect(fail).toHaveBeenCalledWith(expect.any(HandledHttpError));
+		expect(fail.mock.calls[0][0].body).toEqual(error_body);
+		expect(reconnect).not.toHaveBeenCalled();
+		expect(set).not.toHaveBeenCalled();
+	});
+
+	test('deletes handled and explicitly ignored keys from the refreshes set', () => {
+		const refreshes = new Set(['hash/query/[-1]', 'hash/live/[-1]', 'hash/ignored/[-1]']);
+		query_map.set(
+			'hash/query',
+			/** @type {any} */ (new Map([['[-1]', { resource: { set: vi.fn(), fail: vi.fn() } }]]))
+		);
+		live_query_map.set(
+			'hash/live',
+			/** @type {any} */ (
+				new Map([['[-1]', { resource: { set: vi.fn(), fail: vi.fn(), reconnect: vi.fn() } }]])
+			)
+		);
+
+		apply_remote_data(
+			{
+				q: { 'hash/query/[-1]': { v: 1 } },
+				l: { 'hash/live/[-1]': { v: 2 } },
+				i: ['hash/ignored/[-1]']
+			},
+			refreshes
+		);
+
+		expect(refreshes.size).toBe(0);
+	});
+
+	test('works without a refreshes set (refreshes/ignored keys are optional)', () => {
+		expect(() => apply_remote_data({ f: { 'hash/form': { v: {} } }, i: ['x'] })).not.toThrow();
+		expect(query_responses['hash/form']).toEqual({ v: {} });
 	});
 });

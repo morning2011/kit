@@ -135,9 +135,63 @@ export async function remote_request(url, init, refreshes) {
 		throw new HandledHttpError(result.error);
 	}
 
+	// decode exactly once; everything downstream consumes the resulting
+	// `RemoteFunctionData` via `apply_remote_data`, regardless of whether the
+	// data came from a remote response or the SSR payload
 	const data = /** @type {RemoteFunctionData} */ (
 		result.data ? devalue.parse(result.data, app.decoders) : {}
 	);
+
+	apply_remote_data(data, refreshes);
+
+	return data;
+}
+
+/**
+ * Apply an already-decoded `RemoteFunctionData` payload to client state. This is
+ * the single shared path for both remote responses (`remote_request`) and the
+ * serialized SSR payload consumed during hydration (which covers non-enhanced
+ * form submissions): query refreshes, live-query reconnects, form outputs and
+ * explicitly ignored updates are all reconciled here, never decoded twice.
+ * @param {RemoteFunctionData} data
+ * @param {Set<string> | null} [refreshes]
+ * @param {boolean} [durable] When true (SSR hydration), every node — including
+ * error nodes — is seeded into `query_responses` untouched so a resource created
+ * during hydration restores its exact server state. When false (a runtime
+ * response), nodes are reconciled into any live resource and error nodes with no
+ * resource are dropped rather than shadowing a future resource.
+ */
+export function apply_remote_data(data, refreshes = null, durable = false) {
+	// Form outputs from a non-enhanced submission seed the matching form instance
+	// during hydration. They are always value nodes (never error nodes) and are
+	// only emitted for non-remote requests, so writing them through is identical
+	// in every context and a no-op for ordinary runtime responses.
+	if (data.f) {
+		for (const key in data.f) {
+			query_responses[key] = data.f[key];
+		}
+	}
+
+	if (durable) {
+		// Hydration runs before any Query/LiveQuery resource is created, so the
+		// maps are empty: seed every node — error nodes included — for the
+		// resource constructors to restore the exact server state. This mirrors
+		// the previous unconditional hydration seeding (no reconciliation, no
+		// live-query reconnect, no `ignored` handling).
+		if (data.q) {
+			for (const key in data.q) {
+				query_responses[key] = data.q[key];
+			}
+		}
+
+		if (data.l) {
+			for (const key in data.l) {
+				query_responses[key] = data.l[key];
+			}
+		}
+
+		return;
+	}
 
 	/**
 	 * @param {string} key
@@ -189,8 +243,6 @@ export async function remote_request(url, init, refreshes) {
 	}
 
 	for (const key of data.i ?? []) refreshes?.delete(key);
-
-	return data;
 }
 
 /** @param {Set<string> | null} refreshes */
