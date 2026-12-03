@@ -26,7 +26,11 @@ export function query(id) {
 		return new QueryProxy(id, arg, async (payload) => {
 			const url = `${base}/${app_dir}/remote/${id}${payload ? `?payload=${payload}` : ''}`;
 
-			const result = await remote_request(url);
+			const result = await remote_request(url, undefined, undefined, {
+				kind: 'query',
+				remote_id: id,
+				payload: payload || undefined
+			});
 
 			if (result.redirect) {
 				// Use internal version to allow redirects to external URLs

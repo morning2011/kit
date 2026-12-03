@@ -254,7 +254,8 @@ export function form(id) {
 									},
 									body: blob
 								},
-								refreshes
+								refreshes,
+								{ kind: 'form', remote_id: action_id_without_key }
 							);
 
 							({ issues: raw_issues = [], result } = response._ ?? {});
@@ -730,7 +731,9 @@ export function form(id) {
 								body: serialize_binary_form(data, {
 									validate_only: true
 								}).blob
-							}
+							},
+							undefined,
+							{ kind: 'form', remote_id: action_id_without_key }
 						);
 
 						if (validate_id !== id) {

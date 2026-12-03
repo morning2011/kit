@@ -12,6 +12,25 @@ import { ParamMatcher } from '@sveltejs/kit/params';
 import { Page } from '$app/state';
 import { RenderNode } from '../props.svelte.js';
 
+/**
+ * Identifies the remote call (or live stream connection) whose payload is being
+ * decoded by a custom transporter. Supplied as the optional second argument to
+ * transporter `decode` functions so concurrent responses can be attributed to
+ * the call that produced them.
+ */
+export interface TransportDecodeContext {
+	call_id: string;
+	id?: string;
+	callId?: string;
+	kind?: 'query' | 'command' | 'batch' | 'form' | 'live' | 'prerender' | string;
+	remote_id?: string;
+	remoteId?: string;
+	payload?: string;
+	payloads?: string[];
+	url?: string;
+	method?: string;
+}
+
 export interface SvelteKitApp {
 	/**
 	 * A list of all the error/layout/page nodes used in the app.
@@ -48,9 +67,9 @@ export interface SvelteKitApp {
 
 	hooks: ClientHooks;
 
-	decode: (type: string, value: any) => any;
+	decode: (type: string, value: any, context?: TransportDecodeContext) => any;
 
-	decoders: Record<string, (data: any) => any>;
+	decoders: Record<string, (data: any, context?: TransportDecodeContext) => any>;
 	encoders: Record<string, (data: any) => any>;
 
 	/**

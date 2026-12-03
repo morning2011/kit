@@ -40,13 +40,24 @@ export function query_batch(id) {
 					batching = new Map();
 
 					try {
-						const response = await remote_request(`${base}/${app_dir}/remote/${id}`, {
-							method: 'POST',
-							body: JSON.stringify({
-								payloads: Array.from(batched.keys())
-							}),
-							headers
-						});
+						const payloads = Array.from(batched.keys());
+
+						const response = await remote_request(
+							`${base}/${app_dir}/remote/${id}`,
+							{
+								method: 'POST',
+								body: JSON.stringify({
+									payloads
+								}),
+								headers
+							},
+							undefined,
+							{
+								kind: 'batch',
+								remote_id: id,
+								payloads
+							}
+						);
 
 						if (response.redirect) {
 							// Use internal version to allow redirects to external URLs

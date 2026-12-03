@@ -173,7 +173,10 @@ export function write_client_manifest(kit, manifest_data, output, root, metadata
 
 			export const hash = ${s(kit.router.type === 'hash')};
 
-			export const decode = (type, value) => decoders[type](value);
+			// The optional context is the per-call decode context documented on
+			// Transporter in @sveltejs/kit/hooks; one-argument decode(type, value)
+			// usage keeps working because the context is forwarded as undefined.
+			export const decode = (type, value, context) => decoders[type](value, context);
 
 			export const get_error_template = () => import('../shared/error-template.js').then(m => m.default);
 		`

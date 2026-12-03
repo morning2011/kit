@@ -1,6 +1,7 @@
 /** @import { RemoteFunctionResponse, RemoteFunctionData, RemoteFunctionDataNode } from 'types' */
 /** @import { RemoteQueryUpdate } from '$app/server' */
 /** @import { CacheEntry } from './cache.svelte.js' */
+/** @import { DecodeCallContext } from '#app/internal/transport' */
 import * as devalue from 'devalue';
 import { DEV } from 'esm-env';
 import { app, _goto, live_query_map, query_map, query_responses } from '../client.js';
@@ -9,6 +10,7 @@ import { HttpError, Redirect, HandledHttpError } from '@sveltejs/kit/internal';
 import { untrack } from 'svelte';
 import { create_remote_key, split_remote_key } from '../../shared.js';
 import { navigating, page, notify_version } from '#app/state/client';
+import { bind_decode_context, create_decode_call_context } from '#app/internal/transport';
 import * as e from '../../../messages/client-errors.js';
 
 /** Indicates a query function, as opposed to a query instance */
@@ -110,11 +112,99 @@ export function get_remote_request_headers() {
 }
 
 /**
+ * Best-effort extraction of the remote function id and payload from a remote
+ * call URL. URLs in tests and embedders may be relative or otherwise unusual,
+ * so this never throws.
+ *
+ * @param {string} url
+ * @returns {{ remote_id?: string, payload?: string }}
+ */
+function parse_remote_call_url(url) {
+	try {
+		const parsed = new URL(
+			url,
+			typeof location !== 'undefined' ? location.href : 'http://localhost/'
+		);
+		const match = /\/remote\/([^?#]+)/.exec(parsed.pathname);
+
+		if (!match) return {};
+
+		// The path is `<hash>/<name>` for ordinary calls; `prerender` appends
+		// the encoded payload as an additional trailing segment.
+		const segments = decodeURIComponent(match[1]).split('/');
+		const payload_param = parsed.searchParams.get('payload');
+
+		if (payload_param) {
+			return { remote_id: segments.slice(0, 2).join('/'), payload: payload_param };
+		}
+
+		if (segments.length > 2) {
+			return { remote_id: segments.slice(0, 2).join('/'), payload: segments.slice(2).join('/') };
+		}
+
+		return { remote_id: segments.join('/') };
+	} catch {
+		return {};
+	}
+}
+
+/**
+ * Create the call context that is attached to every transport decode performed
+ * for one `remote_request` call. A fresh context is created per request (and per
+ * live connection / cached message), rather than stored in a shared variable,
+ * so concurrent responses can never inherit each other's attribution.
+ *
+ * @param {string} url
+ * @param {RequestInit} [init]
+ * @param {Partial<DecodeCallContext>} [hint] - Call-site supplied details (kind, remote id, ...)
+ * @returns {DecodeCallContext}
+ */
+export function create_remote_call_context(url, init, hint) {
+	const method = init?.method ?? 'GET';
+	const from_url = parse_remote_call_url(url);
+
+	/** @type {Partial<DecodeCallContext>} */
+	const details = {
+		url,
+		method,
+		...from_url,
+		...hint
+	};
+
+	// Every parse entry gets the same shape of attribution; call sites that know
+	// their precise kind (command/batch/live/prerender/form) supply it via `hint`.
+	if (!details.kind) {
+		details.kind = method === 'POST' ? 'request' : 'query';
+	}
+
+	return create_decode_call_context(details);
+}
+
+/**
+ * Decode a serialized remote-function payload with the app's transport
+ * decoders, passing the owning call's context to each custom `decode`.
+ *
+ * The one-argument form (`decode_remote_data(data)`) still works: without a
+ * context the raw decoder map is used exactly as `devalue.parse(data, app.decoders)`
+ * did before context-aware decoding.
+ *
+ * @param {string} data
+ * @param {DecodeCallContext} [context]
+ * @returns {any}
+ */
+export function decode_remote_data(data, context) {
+	return devalue.parse(data, bind_decode_context(app.decoders, context));
+}
+
+/**
  * @param {string} url
  * @param {RequestInit} [init]
  * @param {Set<string> | null} [refreshes]
+ * @param {Partial<DecodeCallContext>} [context_hint]
  */
-export async function remote_request(url, init, refreshes) {
+export async function remote_request(url, init, refreshes, context_hint) {
+	const call_context = create_remote_call_context(url, init, context_hint);
+
 	const response = await (DEV ? dev_fetch : fetch)(url, init);
 	const status = response.status;
 
@@ -136,7 +226,7 @@ export async function remote_request(url, init, refreshes) {
 	}
 
 	const data = /** @type {RemoteFunctionData} */ (
-		result.data ? devalue.parse(result.data, app.decoders) : {}
+		result.data ? decode_remote_data(result.data, call_context) : {}
 	);
 
 	/**

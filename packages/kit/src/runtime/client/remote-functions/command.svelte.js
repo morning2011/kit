@@ -62,7 +62,8 @@ export function command(id) {
 								}),
 								headers
 							},
-							refreshes
+							refreshes,
+							{ kind: 'command', remote_id: id }
 						);
 
 						if (response.redirect) {

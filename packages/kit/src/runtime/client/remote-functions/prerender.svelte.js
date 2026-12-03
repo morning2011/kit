@@ -3,7 +3,13 @@ import { app_dir, base } from '#app/paths';
 import { version } from '$app/env';
 import * as devalue from 'devalue';
 import { app, _goto, handle_error, prerender_responses } from '../client.js';
-import { get_remote_request_headers, remote_request, unwrap_node } from './shared.svelte.js';
+import {
+	get_remote_request_headers,
+	remote_request,
+	unwrap_node,
+	create_remote_call_context,
+	decode_remote_data
+} from './shared.svelte.js';
 import { create_remote_key, stringify_remote_arg } from '../../shared.js';
 import { noop } from '../../../utils/functions.js';
 import { HandledHttpError } from '@sveltejs/kit/internal';
@@ -89,14 +95,23 @@ export function prerender(id) {
 
 						if (cached_response) {
 							const cached_result = await cached_response.text();
-							return devalue.parse(cached_result, app.decoders);
+							const call_context = create_remote_call_context(url, undefined, {
+								kind: 'prerender',
+								remote_id: id,
+								payload
+							});
+							return decode_remote_data(cached_result, call_context);
 						}
 					} catch {
 						void prerender_cache.delete(url);
 					}
 				}
 
-				const result = await remote_request(url, { headers });
+				const result = await remote_request(url, { headers }, undefined, {
+					kind: 'prerender',
+					remote_id: id,
+					payload
+				});
 
 				if (result.redirect) {
 					// Use internal version to allow redirects to external URLs

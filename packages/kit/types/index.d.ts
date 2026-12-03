@@ -1372,11 +1372,63 @@ declare module '@sveltejs/kit/hooks' {
 	export type Reroute = (event: { url: URL; fetch: typeof fetch }) => MaybePromise<void | string>;
 
 	/**
+	 * Context identifying the remote call whose payload is being decoded. It is
+	 * passed as the optional second argument to a transporter's `decode` function
+	 * when SvelteKit decodes a remote-function response (or a `query.live` message),
+	 * allowing stateful decoders to attribute values to the correct call when
+	 * multiple remote calls are in flight concurrently.
+	 *
+	 * The context is created per call/stream connection — it is never a shared
+	 * "current call" value — and every field except `call_id` is best-effort.
+	 *
+	 * ```ts
+	 * export const transport: Transport = {
+	 *   MyType: {
+	 *     encode: (value) => value instanceof MyType && [value.data],
+	 *     decode: ([data], context) => new MyType(data, context?.call_id)
+	 *   }
+	 * };
+	 * ```
+	 *
+	 * The original one-argument `decode(data)` usage remains fully supported; the
+	 * context argument is simply `undefined` for decoding entry points that do not
+	 * have a call context.
+	 *
+	 * @since 2.11.0
+	 */
+	export interface TransportDecodeContext {
+		/** Unique id for the call (or live stream connection) being decoded. */
+		call_id: string;
+		/** Alias of `call_id`. */
+		id?: string;
+		/** Camel-case alias of `call_id`. */
+		callId?: string;
+		/** The kind of remote call being decoded. */
+		kind?: 'query' | 'command' | 'batch' | 'form' | 'live' | 'prerender' | (string & {});
+		/** The remote function id (e.g. `'hash/query'`). */
+		remote_id?: string;
+		/** Camel-case alias of `remote_id`. */
+		remoteId?: string;
+		/** The encoded payload/argument key identifying a query instance. */
+		payload?: string;
+		/** Payload keys carried by a batch call. */
+		payloads?: string[];
+		/** The request URL. */
+		url?: string;
+		/** The HTTP method used for the call. */
+		method?: string;
+	}
+
+	/**
 	 * The [`transport`](https://svelte.dev/docs/kit/hooks#transport) hook allows you to transport custom types across the server/client boundary.
 	 *
 	 * Each transporter has a pair of `encode` and `decode` functions. On the server, `encode` determines whether a value is an instance of the custom type and, if so, returns a non-falsy encoding of the value which can be an object or an array (or `false` otherwise).
 	 *
 	 * In the browser, `decode` turns the encoding back into an instance of the custom type.
+	 *
+	 * The `decode` function receives an optional {@link TransportDecodeContext} as its
+	 * second argument when decoding remote-function responses, identifying the call
+	 * that produced the payload. The original one-argument usage is unchanged.
 	 *
 	 * ```ts
 	 * import type { Transport } from '@sveltejs/kit/hooks';
@@ -1405,7 +1457,7 @@ declare module '@sveltejs/kit/hooks' {
 		U = any /* minus falsy values, but we can't properly express that */
 	> {
 		encode: (value: T) => false | U;
-		decode: (data: U) => T;
+		decode: (data: U, context?: TransportDecodeContext) => T;
 	}
 
 	export interface ResolveOptions {
