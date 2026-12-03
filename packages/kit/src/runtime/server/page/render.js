@@ -334,7 +334,12 @@ export async function render_response({
 	if (page_config.ssr && page_config.csr) {
 		body += `\n\t\t\t${fetched
 			.map((item) =>
-				serialize_data(item, resolve_opts.filterSerializedResponseHeaders, is_prerendering(state))
+				serialize_data(
+					item,
+					resolve_opts.filterSerializedResponseHeaders,
+					is_prerendering(state),
+					event.request.method
+				)
 			)
 			.join('\n\t\t\t')}`;
 	}

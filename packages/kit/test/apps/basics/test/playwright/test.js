@@ -346,6 +346,47 @@ test.describe('Load', () => {
 		}
 	});
 
+	test('fetches against the same url are serialized and replayed by method', async ({
+		page,
+		javaScriptEnabled
+	}) => {
+		/** @type {string[]} */
+		const requests = [];
+		page.on('request', (r) => {
+			if (r.url().includes('/load/serialization-method/data.json')) requests.push(r.method());
+		});
+
+		await page.goto('/load/serialization-method');
+
+		expect(await page.textContent('h1')).toBe('get: GET');
+		expect(await page.textContent('h2')).toBe('post: POST');
+		expect(await page.textContent('h3')).toBe('put: PUT');
+		expect(await page.textContent('h4')).toBe('delete: DELETE');
+
+		if (!javaScriptEnabled) {
+			const url = '/load/serialization-method/data.json';
+
+			// the GET carries no method attribute, keeping the serialized markup unchanged
+			const get_script = page.locator(
+				`script[data-sveltekit-fetched][data-url="${url}"]:not([data-method])`
+			);
+			expect(await get_script.count()).toBe(1);
+			expect(await get_script.innerHTML()).toContain('"body":"GET"');
+
+			for (const method of ['POST', 'PUT', 'DELETE']) {
+				const script = page.locator(
+					`script[data-sveltekit-fetched][data-url="${url}"][data-method="${method}"]`
+				);
+				expect(await script.count()).toBe(1);
+				expect(await script.innerHTML()).toContain(`"body":"${method}"`);
+			}
+		} else {
+			// hydration must replay every response from the serialized payload,
+			// without re-requesting the endpoint or reusing another method's response
+			expect(requests).toEqual([]);
+		}
+	});
+
 	test('fetches using an arraybuffer serialized with b64', async ({ page, javaScriptEnabled }) => {
 		await page.goto('/load/fetch-arraybuffer-b64');
 

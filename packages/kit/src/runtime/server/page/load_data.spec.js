@@ -6,8 +6,9 @@ const { create_universal_fetch } = await import('./load_data.js');
 
 /**
  * @param {Partial<Pick<import('@sveltejs/kit').RequestEvent, 'fetch' | 'url' | 'request' | 'route'>>} event
+ * @param {import('./types.js').Fetched[]} [fetched]
  */
-function create_fetch(event) {
+function create_fetch(event, fetched = []) {
 	// @ts-expect-error
 	// eslint-disable-next-line @typescript-eslint/require-await
 	event.fetch ||= async () => new Response('foo');
@@ -22,7 +23,7 @@ function create_fetch(event) {
 			event
 		),
 		undefined,
-		[],
+		fetched,
 		true,
 		{
 			filterSerializedResponseHeaders: () => false
@@ -89,4 +90,49 @@ test('errors when trying to access non-serialized set-cookie headers on the serv
 		'load_response_header_not_serialized',
 		{ contains: ['`set-cookie`'] }
 	);
+});
+
+test('records the subrequest method rather than the page request method', async () => {
+	/** @type {import('./types.js').Fetched[]} */
+	const fetched = [];
+	const fetch = create_fetch(
+		{
+			// the page itself is a POST, e.g. a form action response
+			request: new Request('https://domain-a.com', { method: 'POST' })
+		},
+		fetched
+	);
+
+	const response = await fetch('https://domain-a.com/data.json');
+	await response.text();
+
+	assert.equal(fetched.length, 1);
+	assert.equal(fetched[0].method, 'GET');
+});
+
+test('records the method of a mutating subrequest', async () => {
+	/** @type {import('./types.js').Fetched[]} */
+	const fetched = [];
+	const fetch = create_fetch({}, fetched);
+
+	const response = await fetch('https://domain-a.com/data.json', {
+		method: 'post',
+		body: 'a=1'
+	});
+	await response.text();
+
+	assert.equal(fetched.length, 1);
+	assert.equal(fetched[0].method, 'POST');
+});
+
+test('records the method of a subrequest made with a Request object', async () => {
+	/** @type {import('./types.js').Fetched[]} */
+	const fetched = [];
+	const fetch = create_fetch({}, fetched);
+
+	const response = await fetch(new Request('https://domain-a.com/data.json', { method: 'PUT' }));
+	await response.text();
+
+	assert.equal(fetched.length, 1);
+	assert.equal(fetched[0].method, 'PUT');
 });

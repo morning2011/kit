@@ -185,6 +185,17 @@ function build_selector(resource, opts) {
 
 	let selector = `script[data-sveltekit-fetched][data-url=${url}]`;
 
+	// GET is the implicit default on both sides; other methods are part of the
+	// serialized attribute and must be part of the key so requests against the
+	// same url using different methods can't be replayed with the wrong response
+	const method = (
+		resource instanceof Request ? resource.method : (opts?.method ?? 'GET')
+	).toUpperCase();
+
+	if (method !== 'GET') {
+		selector += `[data-method=${JSON.stringify(method)}]`;
+	}
+
 	if (opts?.headers || opts?.body) {
 		const body = opts.body;
 

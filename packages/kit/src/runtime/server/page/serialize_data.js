@@ -37,10 +37,17 @@ const pattern = new RegExp(`[${Object.keys(replacements).join('')}]`, 'g');
  * @param {import('./types.js').Fetched} fetched
  * @param {(name: string, value: string) => boolean} filter
  * @param {boolean} [prerendering]
+ * @param {string} [page_method] the method of the page request; caching eligibility keeps
+ *   being gated on it, while `data-method` reflects the actual subrequest method
  * @returns {string} The raw HTML of a script element carrying the JSON payload.
  * @example const html = serialize_data('/data.json', null, { foo: 'bar' });
  */
-export function serialize_data(fetched, filter, prerendering = false) {
+export function serialize_data(
+	fetched,
+	filter,
+	prerendering = false,
+	page_method = fetched.method
+) {
 	/** @type {Record<string, string>} */
 	const headers = {};
 
@@ -73,6 +80,13 @@ export function serialize_data(fetched, filter, prerendering = false) {
 		`data-url="${escape_html(fetched.url, true)}"`
 	];
 
+	// GET is the implicit default, so it isn't written to the page; every other
+	// method is included so the client can't match a read against a mutation (or
+	// vice versa) when both target the same url with identical headers and bodies
+	if (fetched.method !== 'GET') {
+		attrs.push(`data-method="${escape_html(fetched.method, true)}"`);
+	}
+
 	if (fetched.is_b64) {
 		attrs.push('data-b64');
 	}
@@ -83,8 +97,9 @@ export function serialize_data(fetched, filter, prerendering = false) {
 
 	// Compute the time the response should be cached, taking into account max-age and age.
 	// Do not cache at all if a `Vary: *` header is present, as this indicates that the
-	// cache is likely to get busted.
-	if (!prerendering && fetched.method === 'GET' && cache_control && !varyAny) {
+	// cache is likely to get busted. This is deliberately gated on the page request method,
+	// not the subrequest method — see `page_method`
+	if (!prerendering && page_method === 'GET' && cache_control && !varyAny) {
 		const match = /s-maxage=(\d+)/g.exec(cache_control) ?? /max-age=(\d+)/g.exec(cache_control);
 		if (match) {
 			const ttl = +match[1] - +(age ?? '0');

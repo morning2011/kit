@@ -354,9 +354,15 @@ export function create_universal_fetch(event, prerendering, fetched, csr, resolv
 						return;
 					}
 
+					// the recorded method must be that of the subrequest, not the page request —
+					// otherwise reads and mutations against the same url reuse each other's responses
+					const method = (
+						input instanceof Request ? input.method : (init?.method ?? 'GET')
+					).toUpperCase();
+
 					fetched.push({
 						url: fetch_cache_url(url, event.url),
-						method: event.request.method,
+						method,
 						request_body: /** @type {string | ArrayBufferView | null | undefined} */ (request_body),
 						request_headers: cloned_headers,
 						response_body: body,
